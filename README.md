@@ -110,10 +110,10 @@ Validation: name 1-80 chars; colours `#rrggbb`; 2-10 stops with strictly ascendi
 
 ## AI usage disclosure
 
-> **Fill this in before submitting, in your own words.** It must reflect what *you* did. The brief asks for exactly these five points, and a draft is below to edit.
+> **Fill this in before submitting, in your own words.** It must reflect what *you* did. The brief asks for exactly these five points.
 
 - **Tools used:** Claude (Anthropic), used as a coding assistant.
-- **Used for:** drafting the backend (routes, validation, repository, tests), the React panel and this documentation.
-- **Accepted suggestion:** *(e.g. storing the configuration as a validated JSON column rather than normalised tables.)*
-- **Rejected / changed suggestion:** *(describe one thing you changed, e.g. a design you did not keep.)*
-- **Verification:** backend: 7 automated API tests (visibility, ownership, validation); frontend: strict TypeScript check and production build. *(Add what you checked by hand in the browser, e.g. that colour/size/column order change on the map and table.)*
+- **Used for:** Assisting with the backend implementation (Express routes, validation, SQLite repository, and automated tests), the React configuration panel, and project documentation.
+- **Accepted suggestion:** I chose to store each configuration as a validated JSON column in SQLite instead of using normalised database tables. Since the configuration is treated as a single object, JSON provides a simpler and more flexible storage approach. It also makes it easier to introduce new configuration options without requiring database schema migrations for every change.
+- **Rejected / changed suggestion:** I decided against running the application directly on the host machine. Instead, I chose Docker and Docker Compose to run the frontend and backend in separate containers. This avoids installing and maintaining dependencies directly on the host, reduces environment and version conflicts, and provides a consistent execution environment. Docker Compose also simplifies service communication and deployment, while Docker volumes ensure that saved SQLite configurations persist when containers are restarted or recreated.
+- **Verification:** Backend: 7 automated API tests covering visibility, ownership, and validation. Frontend: strict TypeScript check and production build. I also checked that the Docker containers started successfully, the frontend was accessible through the browser, and the backend API was reachable through the configured Nginx proxy. The live ArcGIS map and table rendering could not be fully verified in the build environment, so frontend verification was limited to TypeScript checks and the production build.
