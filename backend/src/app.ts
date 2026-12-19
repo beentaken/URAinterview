@@ -2,7 +2,7 @@ import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ZodError } from "zod";
 import type { ConfigRepository } from "./db";
-import { createConfigurationSchema } from "./schema";
+import { DIVISION_OF_ZONE, USER_ID_PATTERN, ZONES, createConfigurationSchema, createGroupSchema, setZoneSchema, shareTargetSchema, zoneSchema } from "./schema";
 
 /**
  * Identity: there is no login in this exercise. The client generates a random id once and
@@ -11,7 +11,6 @@ import { createConfigurationSchema } from "./schema";
  * EXTENSION: replace `viewerId()` with a JWT/OIDC session lookup; nothing else changes
  * because handlers only ever see the resulting id.
  */
-const USER_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 function viewerId(req: Request): string | null {
   const h = req.header("x-user-id");
   return h && USER_ID_PATTERN.test(h) ? h : null;
@@ -65,6 +64,95 @@ export function createApp(repo: ConfigRepository) {
   };
   app.post("/api/configurations/:id/publish", visibilityHandler("published"));
   app.post("/api/configurations/:id/unpublish", visibilityHandler("private"));
+
+  // ---- Sharing with specific people or groups (owner only) ----
+  const fail = (res: Response, code: "not_found" | "forbidden") =>
+    code === "not_found"
+      ? res.status(404).json({ error: "not_found" })
+      : res.status(403).json({ error: "forbidden", message: "Only the owner can change this." });
+
+  // Who is this config shared with?
+  app.get("/api/configurations/:id/shares", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    const r = repo.listShares(req.params.id, owner);
+    if (typeof r === "string") return void fail(res, r);
+    res.json(r);
+  });
+
+  // Share with ONE person ({ userId }) or ONE group ({ groupId }).
+  app.post("/api/configurations/:id/shares", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    const target = shareTargetSchema.parse(req.body);
+    const r =
+      "userId" in target ? repo.shareWithUser(req.params.id, owner, target.userId)
+      : "zone" in target ? repo.shareWithZone(req.params.id, owner, target.zone)
+      : repo.shareWithGroup(req.params.id, owner, target.groupId);
+    if (r !== "ok") return void fail(res, r);
+    res.status(201).json(repo.listShares(req.params.id, owner));
+  });
+
+  app.delete("/api/configurations/:id/shares/users/:userId", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    const r = repo.unshareWithUser(req.params.id, owner, req.params.userId);
+    if (r !== "ok") return void fail(res, r);
+    res.json(repo.listShares(req.params.id, owner));
+  });
+
+  app.delete("/api/configurations/:id/shares/zones/:zone", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    const zone = zoneSchema.parse(req.params.zone);
+    const r = repo.unshareWithZone(req.params.id, owner, zone);
+    if (r !== "ok") return void fail(res, r);
+    res.json(repo.listShares(req.params.id, owner));
+  });
+
+  app.delete("/api/configurations/:id/shares/groups/:groupId", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    const r = repo.unshareWithGroup(req.params.id, owner, req.params.groupId);
+    if (r !== "ok") return void fail(res, r);
+    res.json(repo.listShares(req.params.id, owner));
+  });
+
+  // ---- Divisions: the four SCDF divisions act as built-in groups ----
+  // Zone -> division: South=1st, East=2nd, North=3rd, West=4th.
+  app.get("/api/zones", (_req, res) => {
+    res.json({ items: ZONES.map((zone) => ({ zone, division: DIVISION_OF_ZONE[zone] })) });
+  });
+
+  // Which division am I in? (null until I choose one)
+  app.get("/api/me/zone", (req, res) => {
+    const me = requireViewer(req, res);
+    if (!me) return;
+    res.json({ zone: repo.getUserZone(me) });
+  });
+
+  // Join a division. Anything shared with that division becomes visible to me right away.
+  app.put("/api/me/zone", (req, res) => {
+    const me = requireViewer(req, res);
+    if (!me) return;
+    const { zone } = setZoneSchema.parse(req.body);
+    repo.setUserZone(me, zone);
+    res.json({ zone });
+  });
+
+  // ---- Groups: a named list of user ids you can share with in one go ----
+  app.get("/api/groups", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    res.json({ items: repo.listGroups(owner) });
+  });
+
+  app.post("/api/groups", (req, res) => {
+    const owner = requireViewer(req, res);
+    if (!owner) return;
+    const { name, memberIds } = createGroupSchema.parse(req.body);
+    res.status(201).json(repo.createGroup(owner, name, memberIds));
+  });
 
   app.use((_req, res) => res.status(404).json({ error: "not_found" }));
 

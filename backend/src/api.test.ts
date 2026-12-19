@@ -113,3 +113,122 @@ describe("configurations API", () => {
     assert.equal((await res.json()).error, "validation_failed");
   });
 });
+
+describe("sharing with a single person or a group", () => {
+  const CAROL = "carol-0003-cccc";
+  const mk = async (name: string) =>
+    (await (await call("/api/configurations", { method: "POST", user: ALICE, body: validBody(name) })).json()) as { id: string };
+  const canSee = async (id: string, user: string) => (await call(`/api/configurations/${id}`, { user })).status === 200;
+
+  it("sharing with one person lets only that person see it", async () => {
+    const { id } = await mk("For Bob only");
+    const res = await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { userId: BOB } });
+    assert.equal(res.status, 201);
+    assert.deepEqual((await res.json()).users, [BOB]);
+
+    assert.equal(await canSee(id, BOB), true);
+    assert.equal(await canSee(id, CAROL), false);
+    // It also shows up in Bob's list, flagged as not his.
+    const list = (await (await call("/api/configurations", { user: BOB })).json()).items;
+    assert.equal(list.find((c: { id: string }) => c.id === id)?.ownedByMe, false);
+  });
+
+  it("unsharing a person removes their access", async () => {
+    const { id } = await mk("Temp");
+    await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { userId: BOB } });
+    const res = await call(`/api/configurations/${id}/shares/users/${BOB}`, { method: "DELETE", user: ALICE });
+    assert.equal(res.status, 200);
+    assert.equal(await canSee(id, BOB), false);
+  });
+
+  it("sharing with a group gives every member access", async () => {
+    const group = await (await call("/api/groups", { method: "POST", user: ALICE, body: { name: "Team", memberIds: [BOB, CAROL] } })).json();
+    assert.equal(group.memberIds.length, 2);
+    const { id } = await mk("For the team");
+    assert.equal((await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { groupId: group.id } })).status, 201);
+    assert.equal(await canSee(id, BOB), true);
+    assert.equal(await canSee(id, CAROL), true);
+    assert.equal(await canSee(id, "dave-0004-dddd"), false);
+
+    // Removing the group share revokes everyone at once.
+    await call(`/api/configurations/${id}/shares/groups/${group.id}`, { method: "DELETE", user: ALICE });
+    assert.equal(await canSee(id, BOB), false);
+  });
+
+  it("only the owner can manage sharing and can't use someone else's group", async () => {
+    const { id } = await mk("Locked");
+    assert.equal((await call(`/api/configurations/${id}/shares`, { method: "POST", user: BOB, body: { userId: CAROL } })).status, 404);
+    assert.equal((await call(`/api/configurations/${id}/shares`, { user: BOB })).status, 404);
+
+    const bobsGroup = await (await call("/api/groups", { method: "POST", user: BOB, body: { name: "Bobs", memberIds: [CAROL] } })).json();
+    assert.equal((await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { groupId: bobsGroup.id } })).status, 404);
+    // The default can't be shared out either.
+    assert.equal((await call("/api/configurations/default/shares", { method: "POST", user: ALICE, body: { userId: BOB } })).status, 403);
+  });
+
+  it("lists who a config is shared with and validates the target", async () => {
+    const { id } = await mk("Audit");
+    const group = await (await call("/api/groups", { method: "POST", user: ALICE, body: { name: "G", memberIds: [BOB] } })).json();
+    await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { userId: CAROL } });
+    await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { groupId: group.id } });
+    const shares = await (await call(`/api/configurations/${id}/shares`, { user: ALICE })).json();
+    assert.deepEqual(shares.users, [CAROL]);
+    assert.equal(shares.groups[0].id, group.id);
+
+    const bad = (body: unknown) => call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body });
+    assert.equal((await bad({})).status, 400);
+    assert.equal((await bad({ userId: "x" })).status, 400);
+    assert.equal((await bad({ userId: BOB, groupId: group.id })).status, 400); // exactly one target
+    assert.equal((await call("/api/groups", { method: "POST", user: ALICE, body: { name: "Empty", memberIds: [] } })).status, 400);
+  });
+});
+
+
+describe("sharing with a division (zone)", () => {
+  const NORTH_USER = "north-user-0001";
+  const WEST_USER = "west-user-00001";
+  const mk = async () =>
+    (await (await call("/api/configurations", { method: "POST", user: ALICE, body: validBody("Zone cfg") })).json()) as { id: string };
+  const canSee = async (id: string, user: string) => (await call(`/api/configurations/${id}`, { user })).status === 200;
+
+  it("lists the four zones with their SCDF division", async () => {
+    const items = (await (await call("/api/zones")).json()).items;
+    assert.deepEqual(items.map((i: { zone: string }) => i.zone), ["South", "East", "North", "West"]);
+    assert.equal(items.find((i: { zone: string }) => i.zone === "North").division, "3rd SCDF Division");
+  });
+
+  it("lets a user join a division, and rejects unknown ones", async () => {
+    assert.equal((await call("/api/me/zone", { method: "PUT", user: NORTH_USER, body: { zone: "North" } })).status, 200);
+    assert.equal((await (await call("/api/me/zone", { user: NORTH_USER })).json()).zone, "North");
+    assert.equal((await call("/api/me/zone", { method: "PUT", user: NORTH_USER, body: { zone: "Central" } })).status, 400);
+  });
+
+  it("sharing with North reaches everyone in North, and nobody else", async () => {
+    await call("/api/me/zone", { method: "PUT", user: NORTH_USER, body: { zone: "North" } });
+    await call("/api/me/zone", { method: "PUT", user: WEST_USER, body: { zone: "West" } });
+    const { id } = await mk();
+    const res = await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { zone: "North" } });
+    assert.equal(res.status, 201);
+    assert.deepEqual((await res.json()).zones, ["North"]);
+    assert.equal(await canSee(id, NORTH_USER), true);
+    assert.equal(await canSee(id, WEST_USER), false);
+
+    // A person who joins North later gets access automatically.
+    const LATE = "late-joiner-0001";
+    assert.equal(await canSee(id, LATE), false);
+    await call("/api/me/zone", { method: "PUT", user: LATE, body: { zone: "North" } });
+    assert.equal(await canSee(id, LATE), true);
+
+    // Moving to another division takes the access away; revoking the share removes it for all.
+    await call("/api/me/zone", { method: "PUT", user: LATE, body: { zone: "East" } });
+    assert.equal(await canSee(id, LATE), false);
+    await call(`/api/configurations/${id}/shares/zones/North`, { method: "DELETE", user: ALICE });
+    assert.equal(await canSee(id, NORTH_USER), false);
+  });
+
+  it("only the owner can share with a division", async () => {
+    const { id } = await mk();
+    assert.equal((await call(`/api/configurations/${id}/shares`, { method: "POST", user: BOB, body: { zone: "West" } })).status, 404);
+    assert.equal((await call(`/api/configurations/${id}/shares`, { method: "POST", user: ALICE, body: { zone: "Nowhere" } })).status, 400);
+  });
+});

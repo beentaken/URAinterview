@@ -3,6 +3,7 @@ import type FeatureLayer from "@arcgis/core/layers/FeatureLayer";
 import type { Configuration } from "./configuration";
 import type { SavedConfiguration } from "./api";
 import { validateConfig } from "./validate";
+import { ShareBox } from "./ShareBox";
 
 const NUMERIC_TYPES = new Set(["integer", "small-integer", "big-integer", "double", "single"]);
 
@@ -158,6 +159,8 @@ export function ConfigPanel(p: Props) {
         <button disabled={p.busy || !name.trim() || !!problem} onClick={submitSave}>Save</button>
       </div>
       {saveError && <p className="error">{saveError}</p>}
+
+      {active?.ownedByMe && !dirty && <ShareBox configId={active.id} />}
 
       {active?.ownedByMe && (
         <button className="wide" disabled={p.busy || dirty} onClick={p.onTogglePublish}

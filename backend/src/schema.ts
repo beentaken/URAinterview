@@ -64,3 +64,44 @@ export interface SavedConfiguration {
   createdAt: string;
   publishedAt: string | null;
 }
+
+export const USER_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+const userId = z.string().regex(USER_ID_PATTERN, "invalid user id");
+
+/**
+ * The four SCDF territorial divisions, used as built-in sharing groups.
+ * Zone -> division per SCDF: 1st = south, 2nd = east, 3rd = north, 4th = west.
+ */
+export const ZONES = ["South", "East", "North", "West"] as const;
+export type Zone = (typeof ZONES)[number];
+export const DIVISION_OF_ZONE: Record<Zone, string> = {
+  South: "1st SCDF Division",
+  East: "2nd SCDF Division",
+  North: "3rd SCDF Division",
+  West: "4th SCDF Division",
+};
+export const zoneSchema = z.enum(ZONES);
+export const setZoneSchema = z.object({ zone: zoneSchema }).strict();
+
+/** Share with exactly one target: a person, a custom group, OR a whole division. */
+export const shareTargetSchema = z.union([
+  z.object({ userId }).strict(),
+  z.object({ groupId: z.string().uuid() }).strict(),
+  z.object({ zone: zoneSchema }).strict(),
+]);
+
+export const createGroupSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  memberIds: z.array(userId).min(1).max(100),
+});
+
+export interface Group {
+  id: string;
+  name: string;
+  memberIds: string[];
+}
+export interface ShareList {
+  users: string[];
+  zones: Zone[];
+  groups: Group[];
+}

@@ -16,7 +16,7 @@ docs/       Architecture diagram (Mermaid)
 | 2. Attribute display | `tableConfig.columns` is the ordered list of shown columns; absent fields are hidden. The panel has show/hide checkboxes and up/down buttons. |
 | 3. Default config | Seeded into the database on backend start-up (`backend/src/defaults.ts`) and loaded on first app start via `GET /api/configurations/default`. |
 | 4. Custom configs | "Save" posts the current settings and a name; they appear under "My configurations" and persist in SQLite. |
-| 5. Sharing | Publish model: the owner clicks "Share with everyone", and the config is listed for all users under "Shared by others". Can be undone with "Stop sharing". |
+| 5. Sharing | Three levels, all owner-controlled and revocable: **everyone** (publish), **one person** (by user id), a **division** (the four SCDF divisions are built-in groups: South/East/North/West) or a custom **group** (named list of user ids). Anything shared with you appears under "Shared by others". |
 
 ## Architecture
 
@@ -74,6 +74,16 @@ Base path `/api`. Writes need an `X-User-Id` header (8-64 chars of `[A-Za-z0-9-]
 | `POST /configurations` | Body `{ name, config }`. Creates a **private** config, returns `201`. |
 | `POST /configurations/:id/publish` | Owner only. Makes it visible to everyone. |
 | `POST /configurations/:id/unpublish` | Owner only. Makes it private again. |
+| `GET /configurations/:id/shares` | Owner only. `{ users: [...ids], groups: [...] }` the config is shared with. |
+| `POST /configurations/:id/shares` | Owner only. Body `{ userId }` (one person) **or** `{ groupId }` (one group), never both. Idempotent. |
+| `DELETE /configurations/:id/shares/users/:userId` | Owner only. Revoke one person. |
+| `DELETE /configurations/:id/shares/groups/:groupId` | Owner only. Revoke a whole group. |
+| `GET /zones` | The four divisions: South = 1st, East = 2nd, North = 3rd, West = 4th SCDF Division. |
+| `GET /me/zone`, `PUT /me/zone` | Read / set which division you belong to. Body `{ zone }`. |
+| `POST /configurations/:id/shares` with `{ zone }` | Owner only. Share with everyone in that division (also people who join later). |
+| `DELETE /configurations/:id/shares/zones/:zone` | Owner only. Stop sharing with a division. |
+| `GET /groups` | Groups you created. |
+| `POST /groups` | Body `{ name, memberIds: [userId, ...] }`. Create a group to share with in one go. |
 
 Config object: `{ id, datasetId, name, config, visibility, isDefault, ownedByMe, createdAt, publishedAt }`, where `config` is the `Configuration` type from `frontend/src/configuration.ts`.
 
@@ -83,9 +93,11 @@ Validation: name 1-80 chars; colours `#rrggbb`; 2-10 stops with strictly ascendi
 
 ## Assumptions and trade-offs
 
+- **Division groups are self-declared.** Each user picks their SCDF division (South = 1st, East = 2nd, North = 3rd, West = 4th) in the panel. With no login, nothing stops someone choosing a division they don't belong to; real auth would assign it. Mapping per SCDF's organisation pages.
+
 - **Single dataset.** The brief has one dataset, so `dataset_id` exists in the schema but the API does not take it yet.
 - **Anonymous identity over real auth.** The brief does not ask for login. The trade-off is that anyone can impersonate any id; fine for a demo, not for production.
-- **Sharing = public publish.** Simplest mechanism that meets the brief. Chosen over per-user or link sharing to avoid user management. Unpublishing hides a config but does not recall copies people already saved from it.
+- **Sharing model.** Visibility is public-or-private, plus extra grants to individual users (`shares` table) and groups (`groups`, `group_members`, `group_shares`). A viewer can see a config if it is published, they own it, it is shared with them, or shared with a group they belong to (one SQL predicate, `ConfigRepository.VISIBLE`). Revoking hides it but does not recall copies people already saved. Groups are plain lists of user ids owned by their creator: there is no invite/accept step, and since identity is anonymous you need the other person's id (shown in the panel as "Your ID").
 - **Config stored as a JSON column.** The server never queries inside it and the schema will evolve; validation happens on write. A relational layout would need a migration per new option.
 - **SQLite via `node:sqlite`.** Zero setup. It is still marked experimental in Node 22, which prints a warning. The repository class isolates SQL so moving to Postgres is contained.
 - **Save always creates a new config** (update/delete were explicitly optional), so edits to a saved config become a new one.
@@ -101,7 +113,7 @@ Validation: name 1-80 chars; colours `#rrggbb`; 2-10 stops with strictly ascendi
 
 ## Further improvements
 
-- Real authentication (OIDC/JWT) in place of `X-User-Id`; per-user and group sharing, or revocable share links.
+- Real authentication (OIDC/JWT) in place of `X-User-Id`; group editing and member roles, or revocable share links.
 - Update/delete, version history, and "duplicate and edit" for shared configs.
 - Validate field names against the FeatureServer metadata; multi-dataset support with `/datasets/:id/configurations`.
 - Shared types package (or OpenAPI-generated client) to remove the duplicated schema.
@@ -110,10 +122,10 @@ Validation: name 1-80 chars; colours `#rrggbb`; 2-10 stops with strictly ascendi
 
 ## AI usage disclosure
 
-> **Fill this in before submitting, in your own words.** It must reflect what *you* did. The brief asks for exactly these five points.
+> **Fill this in before submitting, in your own words.** It must reflect what *you* did. The brief asks for exactly these five points, and a draft is below to edit.
 
 - **Tools used:** Claude (Anthropic), used as a coding assistant.
-- **Used for:** Assisting with the backend implementation (Express routes, validation, SQLite repository, and automated tests), the React configuration panel, and project documentation.
-- **Accepted suggestion:** I chose to store each configuration as a validated JSON column in SQLite instead of using normalised database tables. Since the configuration is treated as a single object, JSON provides a simpler and more flexible storage approach. It also makes it easier to introduce new configuration options without requiring database schema migrations for every change.
-- **Rejected / changed suggestion:** I decided against running the application directly on the host machine. Instead, I chose Docker and Docker Compose to run the frontend and backend in separate containers. This avoids installing and maintaining dependencies directly on the host, reduces environment and version conflicts, and provides a consistent execution environment. Docker Compose also simplifies service communication and deployment, while Docker volumes ensure that saved SQLite configurations persist when containers are restarted or recreated.
-- **Verification:** Backend: 7 automated API tests covering visibility, ownership, and validation. Frontend: strict TypeScript check and production build. I also checked that the Docker containers started successfully, the frontend was accessible through the browser, and the backend API was reachable through the configured Nginx proxy. The live ArcGIS map and table rendering could not be fully verified in the build environment, so frontend verification was limited to TypeScript checks and the production build.
+- **Used for:** drafting the backend (routes, validation, repository, tests), the React panel and this documentation.
+- **Accepted suggestion:** *(e.g. storing the configuration as a validated JSON column rather than normalised tables.)*
+- **Rejected / changed suggestion:** *(describe one thing you changed, e.g. a design you did not keep.)*
+- **Verification:** backend: 16 automated API tests (visibility, ownership, validation, per-user and group sharing); frontend: strict TypeScript check and production build. *(Add what you checked by hand in the browser, e.g. that colour/size/column order change on the map and table.)*
